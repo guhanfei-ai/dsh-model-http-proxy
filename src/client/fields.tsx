@@ -73,7 +73,6 @@ function coveredBy(rule: string, direct: string): boolean {
 export function HostField(props: {
   id: string
   label: string
-  priority: string
   hint: string
   value: string[]
   opposite: string[]
@@ -200,10 +199,7 @@ export function HostField(props: {
 
   return (
     <section className={css.hostSection} aria-labelledby={`${props.id}-heading`}>
-      <div className={css.head}>
-        <h2 id={`${props.id}-heading`} className={css.sectionTitle}>{props.label}</h2>
-        <span className={css.priority}>{props.priority}</span>
-      </div>
+      <h3 id={`${props.id}-heading`} className={css.sectionTitle}>{props.label}</h3>
       <p className={css.hint} id={`${props.id}-hint`}>{props.hint}</p>
       <div className={css.picker}>
         <HostPicker id={props.id} label={`选择${accessibleLabel}`} describedBy={`${props.id}-hint`}
@@ -216,7 +212,7 @@ export function HostField(props: {
         }}>添加</button>
       </div>
       <div className={css.listHead}>
-        <h3 className={css.listTitle}>生效域名列表（保存后生效）<span className={css.count}>{props.value.length}</span></h3>
+        <h4 className={css.listTitle}>已添加的规则</h4>
         <button type="button" className={css.secondary} disabled={props.disabled || editor !== null} onClick={() => {
           setEditor({ index: null, original: '', text: '' }); setProblem('')
         }}>手工添加</button>

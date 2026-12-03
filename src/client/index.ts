@@ -23,6 +23,21 @@ import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { ModelProxyPage } from './page.js'
 import { createProxyFace } from './settings-io.js'
+import { stylesheet } from './card.module.css'
+
+// An older linked bundle may have left this tag in the open desktop document.
+// Give each activation its own node so late cleanup cannot remove its successor.
+function mountStyles(): () => void {
+  const key = 'dsh-model-http-proxy/card.module.css'
+  const previous = document.head.querySelector(`style[data-plugin-css="${key}"]`)
+  const tag = document.createElement('style')
+  tag.dataset.plugin = 'dsh-model-http-proxy'
+  tag.dataset.pluginCss = key
+  tag.textContent = stylesheet
+  if (previous) previous.replaceWith(tag)
+  else document.head.appendChild(tag)
+  return () => tag.remove()
+}
 
 /** Required services (cordis fiber inject). */
 export const inject = ['slots']
@@ -32,6 +47,7 @@ export const inject = ['slots']
  * @param ctx - the browser plugin context.
  */
 export function apply(ctx: ClientContext): void {
+  ctx.effect(mountStyles)
   const face = createProxyFace(ctx)
   ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',

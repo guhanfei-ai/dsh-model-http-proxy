@@ -26,7 +26,7 @@ const deferred = () => {
 // an index-only runner can falsely preserve editors or move them to a peer.
 function mount(initial, options = {}) {
   let entry, Component, props, current, dirty = true, tree, tasks = [], saved = null
-  let remote = plain(initial), readCalls = 0, refreshCalls = 0, disposed = false
+  let remote = plain(initial), readCalls = 0, refreshCalls = 0, disposed = false, openedEditors = false
   const states = new Map(), types = new WeakMap(), saves = []
   let nextType = 0, visited
   const react = {
@@ -80,6 +80,7 @@ function mount(initial, options = {}) {
   })
   assert.ok(entry, 'the built client registers its module')
   entry.factory(name => name === 'react' ? react : { jsx, jsxs: jsx, Fragment: 'fragment' }).apply({
+    effect() {}, // Interaction tests do not mount the document stylesheet.
     get: () => undefined,
     slots: { inject: (_name, fn) => fn(), register: (opts, component) => { Component = component; props = { ...opts.inject(), proxyFace: face } } },
   })
@@ -132,7 +133,20 @@ function mount(initial, options = {}) {
       // Several quiet microtask turns allow nested read/save promises to commit
       // without timers, sleeps, or a real React/browser dependency.
       await Promise.resolve(); await Promise.resolve()
-      if (!dirty && ++quiet >= 4) return
+      if (!dirty && ++quiet >= 4) {
+        // Field-level tests start by opening the editors they exercise. Overview
+        // tests opt out and use the same buttons as a real user.
+        if (options.openEditors !== false && !openedEditors) {
+          const editorButtons = nodes().filter(node => node.type === 'button'
+            && /^model-proxy-(?:direct|card-\d+)-editor$/u.test(node.props['aria-controls'] ?? ''))
+          if (editorButtons.length > 0) {
+            openedEditors = true
+            for (const button of editorButtons) if (!button.props['aria-expanded']) button.props.onClick()
+            if (dirty) continue
+          }
+        }
+        return
+      }
     }
     throw new Error('render did not settle')
   }
@@ -144,6 +158,15 @@ function mount(initial, options = {}) {
   const button = (label, scope = tree) => one(nodes(scope).filter(node => node.type === 'button' && (node.props['aria-label'] === label || text(node.props.children) === label)), `one button: ${label}`)
   const cards = () => nodes().filter(node => node.type === 'article' && node.props['data-proxy-card'] !== undefined)
   const card = id => one(cards().filter(node => node.props['data-proxy-card'] === id), `one proxy card: ${id}`)
+  const disclosure = (panel, scope = tree) => one(nodes(scope).filter(node => node.type === 'button'
+    && node.props['aria-controls'] === panel), `one disclosure for ${panel}`)
+  const cardDisclosure = id => one(nodes(card(id)).filter(node => node.type === 'button'
+    && /^model-proxy-card-\d+-editor$/u.test(node.props['aria-controls'] ?? '')), `one proxy disclosure: ${id}`)
+  async function toggle(target) {
+    assert.equal(Boolean(target.props.disabled), false, 'the disclosure is available')
+    target.props.onClick()
+    await flush()
+  }
   const field = (id = 'direct') => one(nodes(id === 'direct' ? tree : card(id)).filter(node => node.type === 'section' && (id === 'direct'
     ? node.props['aria-labelledby'] === 'model-proxy-exclude-heading'
     : node.props['aria-labelledby']?.endsWith('-hosts-heading'))), `one host field: ${id}`)
@@ -193,6 +216,7 @@ function mount(initial, options = {}) {
     await flush()
   }
   return { flush, unmount, nodes, text, button, cards, card, field, editor, picker, nameInput, urlInput, click, change, openPicker, key,
+    disclosure, cardDisclosure, toggle,
     saved: () => saved, saves: () => saves, readCalls: () => readCalls, refreshCalls: () => refreshCalls,
     setRemote: snapshot => { remote = plain(snapshot) },
   }
@@ -274,7 +298,7 @@ test('fresh {} has exactly one disabled 代理01 with company-labelled author ru
   assert.deepEqual(ui.saves(), [], 'initialization and suggestion enrichment do not save defaults')
   assert.equal(ui.button('保存').props.disabled, true)
 
-  await ui.click('＋ 添加代理')
+  await ui.click('新增代理通道')
   assert.equal(ui.cards().length, 2)
   const id = ui.cards().find(card => card.props['data-proxy-card'] !== 'legacy').props['data-proxy-card']
   assert.equal(ui.nameInput(id).props.value, '代理02', 'the second card is only created by the user')
@@ -759,7 +783,7 @@ test('deleting author rules and every card never reinserts defaults, including t
   await ui.click('保存')
   assert.deepEqual(ui.saved().proxies[0].proxyHosts, [])
   assert.deepEqual(ui.saved().excludeHosts, [])
-  await ui.click('＋ 添加代理')
+  await ui.click('新增代理通道')
   const second = ui.cards().find(card => card.props['data-proxy-card'] !== 'legacy').props['data-proxy-card']
   assert.equal(ui.nameInput(second).props.value, '代理02')
   assert.deepEqual(activeRules(ui, second), [])
@@ -774,7 +798,7 @@ test('deleting author rules and every card never reinserts defaults, including t
   assert.deepEqual(activeRules(ui), [])
   await ui.click('保存')
   assert.deepEqual(ui.saved(), fields())
-  await ui.click('＋ 添加代理')
+  await ui.click('新增代理通道')
   const next = ui.cards()[0].props['data-proxy-card']
   assert.notEqual(next, 'legacy', 'a manually created card never re-enters legacy initialization')
   assert.equal(ui.nameInput(next).props.value, '代理01')
@@ -789,15 +813,16 @@ test('deleting author rules and every card never reinserts defaults, including t
 test('global section appears once before proxy cards; legacy rules retain source and explicit-list editing', async t => {
   const ui = mounted(t, { proxy: 'http://127.0.0.1:7890', proxyHosts: ['auth.openai.com'], excludeHosts: [] })
   await ui.flush()
-  const headings = ui.nodes().filter(node => node.type === 'h2').map(node => ui.text(node))
+  const headings = ui.nodes().filter(node => node.type === 'h2' || node.type === 'h3').map(node => ui.text(node))
   assert.equal(headings.filter(label => label === '全局直连域名').length, 1)
-  assert.ok(headings.indexOf('全局直连域名') < headings.findIndex(label => label.startsWith('代理配置')))
+  assert.ok(headings.indexOf('全局直连域名') < headings.indexOf('代理通道'))
   assert.ok(headings.indexOf('全局直连域名') < headings.indexOf('代理域名'))
   assert.equal(ui.cards().length, 1)
   assert.equal(ui.card('legacy').props['aria-label'], '代理01')
   assert.match(ui.text(ruleRow(ui, 'legacy', 'auth.openai.com')), /来源：\s*自定义·已保存/u)
   assert.doesNotMatch(ui.text(ruleRow(ui, 'legacy', 'auth.openai.com')), /内置/u)
   assert.match(ui.text(), /不关闭系统代理、VPN 或 TUN/u)
+  assert.equal(ui.text().match(/优先于所有代理/gu)?.length, 1)
   assert.equal(ui.button('保存').props.disabled, true)
 
   await ui.click('手工添加', ui.field())
@@ -836,11 +861,11 @@ test('multiple cards add, rename, toggle and preserve editable disabled drafts u
   const ui = mounted(t, initial)
   await ui.flush()
   assert.deepEqual(ui.cards().map(card => card.props['data-proxy-card']), ['a', 'b', 'c'])
-  assert.equal(ui.nodes().filter(node => node.type === 'h2' && ui.text(node) === '全局直连域名').length, 1)
-  assert.match(ui.text(ui.card('b')), /已停用，配置保留/u)
+  assert.equal(ui.nodes().filter(node => node.type === 'h3' && ui.text(node) === '全局直连域名').length, 1)
+  assert.match(ui.text(ui.cardDisclosure('b')), /已停用 · 1 条域名规则/u)
   assert.equal(ui.urlInput('b').props.disabled, false)
 
-  await ui.click('＋ 添加代理')
+  await ui.click('新增代理通道')
   const id = ui.cards().map(card => card.props['data-proxy-card']).find(id => !['a', 'b', 'c'].includes(id))
   assert.equal(typeof id, 'string')
   assert.ok(id.length > 0)
@@ -882,7 +907,7 @@ test('delete is a staged two-step confirmation that blocks save and can be cance
   assert.equal(ui.nodes().filter(node => node.props.role === 'alertdialog').length, 1)
   assert.match(ui.text(), /保存后才会移除该代理/u)
   assert.equal(ui.button('保存').props.disabled, true)
-  assert.equal(ui.button('＋ 添加代理').props.disabled, true)
+  assert.equal(ui.button('新增代理通道').props.disabled, true)
   assert.equal(ui.button('删除代理 Beta', ui.card('b')).props.disabled, true)
   ui.button('保存').props.onClick(); await ui.flush()
   assert.equal(ui.saves().length, 0, 'the save handler also guards pending confirmation')
@@ -1094,10 +1119,10 @@ test('authoritative empty proxy list remains empty and a new card has no implici
   const ui = mounted(t, { proxies: [], excludeHosts: [], proxy: 'http://obsolete.example.com:8080', proxyHosts: ['obsolete.example.com'] })
   await ui.flush()
   assert.equal(ui.cards().length, 0)
-  assert.match(ui.text(), /尚未配置代理/u)
-  assert.match(ui.text(), /所有请求使用本机默认网络/u)
+  assert.match(ui.text(), /暂无代理通道/u)
+  assert.doesNotMatch(ui.text(), /所有请求使用本机默认网络/u, 'an empty draft is not an assertion about live traffic')
   assert.equal(ui.saves().length, 0, 'opening an empty migrated section does not write settings')
-  await ui.click('＋ 添加代理')
+  await ui.click('新增代理通道')
   const id = ui.cards()[0].props['data-proxy-card']
   assert.match(ui.text(ui.field(id)), /此卡片不代理任何域名/u)
   assert.doesNotMatch(ui.text(ui.card(id)), /所有请求直连|所有请求使用本机默认网络/u)
@@ -1122,7 +1147,7 @@ test('ordinary save failures retain drafts, allow retry, and revert to the last 
   assert.equal(ui.button('保存').props.disabled, false)
   assert.equal(ui.saved(), null)
   await ui.click('保存')
-  assert.match(ui.text(), /已保存 ✓/u)
+  assert.ok(ui.nodes().some(node => node.props.role === 'status' && ui.text(node) === '已保存'))
   assert.equal(ui.saved().proxies[0].proxy, 'http://127.0.0.1:9000')
   await ui.change(ui.nameInput('a'), 'Failed rename')
   await ui.click('保存')
@@ -1356,10 +1381,93 @@ test('unmount cleanup ignores a pending settings read and catalog enrichment', a
 })
 
 const previewSection = ui => {
-  const matches = ui.nodes().filter(node => node.type === 'section' && node.props['aria-labelledby'] === 'model-proxy-preview')
-  assert.equal(matches.length, 1, 'one route preview section')
+  const matches = ui.nodes().filter(node => node.type === 'div' && node.props.id === 'model-proxy-preview')
+  assert.equal(matches.length, 1, 'one controlled route preview panel')
   return matches[0]
 }
+const directPanel = 'model-proxy-direct-editor'
+const routePanel = 'model-proxy-preview'
+
+test('three external group titles precede card shells that contain their own expanding panels', async t => {
+  const ui = mounted(t, fields([proxy('a'), proxy('b')]), { openEditors: false })
+  await ui.flush()
+  const groups = () => ui.nodes().filter(node => node.type === 'section' && node.props.children?.[0]?.type === 'header')
+  const headingOf = group => ui.nodes(group.props.children[0]).find(node => node.type === 'h2')
+  assert.deepEqual(groups().map(group => ui.text(headingOf(group))), ['全局直连', '代理通道', '路由预览'])
+  const groupHeader = groups()[1].props.children[0]
+  assert.equal(ui.button('新增代理通道'), ui.button('新增代理通道', groupHeader), 'the only add action is beside the channel heading')
+  const shells = group => ui.nodes(group).filter(node => node.type === 'article')
+  assert.deepEqual(groups().map(group => shells(group).length), [1, 2, 1])
+  for (const [index, group] of groups().entries()) {
+    const heading = headingOf(group)
+    assert.equal(group.props['aria-labelledby'], heading.props.id)
+    for (const shell of shells(groups()[index])) {
+      const [button, body] = shell.props.children
+      assert.equal(button.type, 'button')
+      assert.equal(button.props['aria-controls'], body.props.id)
+      assert.equal(body.props.hidden, true)
+      await ui.toggle(ui.disclosure(body.props.id))
+      const sameCard = shells(groups()[index]).find(card => card.props.children[1].props.id === body.props.id)
+      assert.equal(sameCard.props.className, shell.props.className)
+      assert.equal(sameCard.props.children[1].props.hidden, false)
+      assert.ok(ui.nodes(sameCard.props.children[1]).length > 1)
+    }
+  }
+})
+
+test('the overview starts collapsed, shows status and opens only the selected editor', async t => {
+  const ui = mounted(t, fields([
+    proxy('a', { name: '日常代理', proxyHosts: ['api.example.net'] }),
+    proxy('b', { name: '备用代理', enabled: false, proxy: '' }),
+  ], ['direct.example.net']), { openEditors: false })
+  await ui.flush()
+  assert.equal(ui.nodes().filter(node => node.type === 'input' || node.props.role === 'switch').length, 0)
+  assert.equal(previewSection(ui).props.hidden, true)
+  assert.match(ui.text(ui.disclosure(directPanel)), /1 条规则 · 优先于所有代理/u)
+  assert.match(ui.text(ui.cardDisclosure('a')), /日常代理.*已启用 · 1 条域名规则/u)
+  assert.match(ui.text(ui.cardDisclosure('b')), /备用代理.*已停用/u)
+  for (const row of [ui.disclosure(directPanel), ui.cardDisclosure('a'), ui.disclosure(routePanel)]) {
+    assert.equal(ui.nodes(row).filter(node => node.type === 'svg' && node.props['aria-hidden'] === 'true').length, 1)
+    assert.doesNotMatch(ui.text(row), /展开|收起/u)
+  }
+  await ui.toggle(ui.cardDisclosure('a'))
+  assert.equal(ui.cardDisclosure('a').props['aria-expanded'], true)
+  assert.equal(ui.cardDisclosure('b').props['aria-expanded'], false)
+  assert.equal(ui.disclosure(directPanel).props['aria-expanded'], false)
+  await ui.change(ui.nameInput('a'), '新名称')
+  await ui.toggle(ui.cardDisclosure('a'))
+  assert.match(ui.text(ui.cardDisclosure('a')), /新名称/u)
+  assert.match(ui.text(), /有未保存的修改/u)
+  assert.equal(ui.saves().length, 0)
+  await ui.toggle(ui.cardDisclosure('a'))
+  assert.equal(ui.nameInput('a').props.value, '新名称')
+  await ui.click('新增代理通道')
+  const added = ui.cards().at(-1).props['data-proxy-card']
+  assert.equal(ui.cardDisclosure(added).props['aria-expanded'], true)
+  assert.match(ui.text(ui.cardDisclosure(added)), /未填写代理地址/u)
+  assert.equal(ui.urlInput(added).props.value, '')
+  await ui.toggle(ui.disclosure(directPanel))
+  await ui.click('手工添加', ui.field())
+  assert.equal(ui.disclosure(directPanel).props.disabled, true, 'do not hide an unconfirmed edit')
+  await ui.click('取消', ui.field())
+  await ui.toggle(ui.disclosure(directPanel))
+  assert.equal(ui.disclosure(directPanel).props['aria-expanded'], false)
+})
+
+test('both collapsed cards flag a conflict and preview does not pick an arbitrary winner', async t => {
+  const ui = mounted(t, fields([
+    proxy('a', { proxyHosts: ['api.example.net'] }),
+    proxy('b', { proxyHosts: ['api.example.net'] }),
+  ]), { openEditors: false })
+  await ui.flush()
+  for (const id of ['a', 'b']) {
+    assert.equal(ui.cardDisclosure(id).props['aria-expanded'], false)
+    assert.match(ui.text(ui.cardDisclosure(id)), /域名规则冲突/u)
+  }
+  await ui.toggle(ui.disclosure(routePanel))
+  assert.match(ui.text(previewSection(ui)), /配置有误，暂不能预览/u)
+  assert.equal(ui.nodes(previewSection(ui)).some(node => node.type === 'li'), false)
+})
 const previewRow = (ui, host) => {
   const rows = ui.nodes(previewSection(ui)).filter(node => node.type === 'li')
   const matches = rows.filter(node => ui.text(node).includes(host))
@@ -1367,22 +1475,47 @@ const previewRow = (ui, host) => {
   return matches[0]
 }
 
-test('route preview resolves each concrete catalog host against the current draft', async t => {
+test('route preview reflects draft edits, marks unverified addresses, and unlocks after fixing an invalid draft', async t => {
   const rows = [
-    { host: 'api.openai.com', kind: 'routable', providers: ['OpenAI'] },
-    { host: 'api.deepseek.com', kind: 'routable', providers: ['DeepSeek'] },
-    { host: 'api.anthropic.com', kind: 'routable', providers: ['Anthropic'] },
+    { host: 'api.example.com', kind: 'routable', providers: [] },
+    { host: 'api.example.net', kind: 'routable', providers: [] },
+    { host: 'api.example.org', kind: 'configured', providers: [] },
   ]
-  const ui = mounted(t, fields([proxy('a', { name: 'Alpha', proxyHosts: ['api.openai.com'] })], ['api.deepseek.com']), {
+  const ui = mounted(t, fields([proxy('a', { name: 'Alpha', proxyHosts: ['*.example.com'] })], ['api.example.net']), {
     refresh: () => rows,
     read: snapshot => ({ ...snapshot, suggestions: rows }),
   })
   await ui.flush()
-  assert.ok(ui.text(previewRow(ui, 'api.openai.com')).includes('→ Alpha'), 'a proxied host names the card that owns it')
-  assert.ok(ui.text(previewRow(ui, 'api.deepseek.com')).includes('直连'), 'an excluded host reports direct')
-  assert.ok(ui.text(previewRow(ui, 'api.anthropic.com')).includes('默认网络'), 'an unmatched host reports the default network')
-  const summary = ui.text(previewSection(ui))
-  assert.match(summary, /代理\s+1/u)
-  assert.match(summary, /直连\s+1/u)
-  assert.match(summary, /默认网络\s+1/u)
+  await ui.toggle(ui.disclosure(routePanel))
+  assert.match(ui.text(previewRow(ui, 'api.example.com')), /→ Alpha/u)
+  assert.match(ui.text(previewRow(ui, 'api.example.net')), /直连/u)
+  assert.match(ui.text(previewRow(ui, 'api.example.org')), /未验证地址.*默认网络/u)
+  assert.doesNotMatch(ui.text(previewSection(ui)), /未列出的域名走/u)
+  await addHost(ui, 'a', 'manual.example.net')
+  assert.match(ui.text(previewRow(ui, 'manual.example.net')), /→ Alpha/u)
+  assert.match(ui.text(previewSection(ui)), /按草稿预览，尚未生效/u)
+  assert.equal(ui.saves().length, 0)
+  await ui.change(ui.urlInput('a'), '')
+  assert.match(ui.text(previewSection(ui)), /配置有误，暂不能预览/u)
+  assert.equal(ui.nodes(previewSection(ui)).some(node => node.type === 'li'), false)
+  await ui.change(ui.urlInput('a'), 'http://127.0.0.1:7890')
+  assert.match(ui.text(previewRow(ui, 'manual.example.net')), /→ Alpha/u)
+})
+
+test('route preview can show every concrete row without suggesting unlisted domains are direct', async t => {
+  const rows = Array.from({ length: 13 }, (_, i) => ({
+    host: `api-${String(i).padStart(2, '0')}.example.net`, kind: 'routable', providers: [],
+  }))
+  const ui = mounted(t, fields([proxy('a', { proxyHosts: ['*.example.net'] })]), {
+    openEditors: false, read: snapshot => ({ ...snapshot, suggestions: rows }), refresh: () => rows,
+  })
+  await ui.flush()
+  await ui.toggle(ui.disclosure(routePanel))
+  const count = () => ui.nodes(previewSection(ui)).filter(node => node.type === 'li').length
+  assert.equal(count(), 12)
+  await ui.click('展开其余 1 项', previewSection(ui))
+  assert.equal(count(), 13)
+  assert.match(ui.text(previewRow(ui, 'api-12.example.net')), /→ Proxy a/u)
+  await ui.click('只显示前 12 项', previewSection(ui))
+  assert.equal(count(), 12)
 })

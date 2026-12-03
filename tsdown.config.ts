@@ -7,14 +7,12 @@
  * module table at runtime, everything else is inlined, and the artifact
  * registers itself via window.__ModuleLoader__.load({id, factory}).
  *
- * CSS Modules compile via lightningcss inside the bundle: importing
- * `x.module.css` yields its hashed class map, and the css text auto-injects a
- * `<style data-plugin>` tag at factory execution (the loader removes
- * plugin-owned tags on unload).
+ * CSS Modules export their hashed class map and compiled text together.
+ * The client activation owns installing and disposing the current stylesheet.
  */
 
 import { readFile } from 'node:fs/promises'
-import { basename, dirname, resolve as resolvePath } from 'node:path'
+import { dirname, resolve as resolvePath } from 'node:path'
 import type { UserConfig } from 'tsdown'
 import { transform } from 'lightningcss'
 
@@ -54,7 +52,7 @@ function purityGate(): NonNullable<UserConfig['plugins']> {
   }]
 }
 
-/** Compile `*.module.css` into a hashed class map + a self-injecting `<style data-plugin>` tag. */
+/** Compile `*.module.css` into a hashed class map and side-effect-free stylesheet text. */
 function cssModulesInline(): NonNullable<UserConfig['plugins']> {
   return [{
     name: 'dsh-css-modules-inline',
@@ -80,59 +78,52 @@ function cssModulesInline(): NonNullable<UserConfig['plugins']> {
         .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
       for (const [local, exp] of exportEntries) classMap[local] = exp.name
       return [
-        `const css = ${JSON.stringify(code.toString())};`,
-        `const tagId = ${JSON.stringify(`dsh-model-http-proxy/${basename(fileId)}`)};`,
-        'if (typeof document !== \'undefined\' && document.querySelector(\'style[data-plugin-css=\' + JSON.stringify(tagId) + \']\') === null) {',
-        '  const tag = document.createElement(\'style\');',
-        '  tag.dataset.plugin = \'dsh-model-http-proxy\';',
-        '  tag.dataset.pluginCss = tagId;',
-        '  tag.textContent = css;',
-        '  document.head.appendChild(tag);',
-        '}',
+        `export const stylesheet = ${JSON.stringify(code.toString())};`,
         `export default ${JSON.stringify(classMap)};`,
       ].join('\n')
     },
   }]
 }
 
-export default [
-  // Host half: node ESM bundle. Production deps stay external; local files inline.
-  {
-    entry: { index: 'src/index.ts' },
-    outDir: 'lib',
-    format: ['esm'],
-    platform: 'node',
-    target: 'es2024',
-    fixedExtension: false,
-    dts: false,
-    clean: false,
+// Host half: node ESM bundle. Production deps stay external; local files inline.
+const hostConfig = {
+  entry: { index: 'src/index.ts' },
+  outDir: 'lib',
+  format: ['esm'],
+  platform: 'node',
+  target: 'es2024',
+  fixedExtension: false,
+  dts: false,
+  clean: false,
+} satisfies UserConfig
+
+// Client half: shared by the release and the linked desktop development build.
+export const clientConfig = {
+  entry: { client: 'src/client/index.ts' },
+  outDir: 'lib',
+  format: 'cjs',
+  platform: 'browser',
+  dts: false,
+  sourcemap: true,
+  clean: false,
+  deps: {
+    neverBundle: (id: string) => CLIENT_EXTERNALS.includes(id),
+    alwaysBundle: (id: string) => !CLIENT_EXTERNALS.includes(id),
   },
-  // Client half: browser CJS closure factory registered with the package-name id.
-  {
-    entry: { client: 'src/client/index.ts' },
-    outDir: 'lib',
-    format: 'cjs',
-    platform: 'browser',
-    dts: false,
-    sourcemap: true,
-    clean: false,
-    deps: {
-      neverBundle: (id: string) => CLIENT_EXTERNALS.includes(id),
-      alwaysBundle: (id: string) => !CLIENT_EXTERNALS.includes(id),
-    },
-    define: {
-      'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV ?? 'production'),
-      'import.meta.env.MODE': JSON.stringify(process.env.NODE_ENV ?? 'production'),
-      'import.meta.env': JSON.stringify({ MODE: process.env.NODE_ENV ?? 'production' }),
-      'import.meta.resolve': 'undefined',
-    },
-    plugins: [...purityGate(), ...cssModulesInline()],
-    outputOptions: {
-      entryFileNames: 'client.js',
-      banner: `window.__ModuleLoader__.load({ id: "dsh-model-http-proxy", factory: (require) => {`,
-      footer: 'return module.exports; } });',
-      intro: 'var module = { exports: {} }; var exports = module.exports;',
-      codeSplitting: false,
-    },
+  define: {
+    'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV ?? 'production'),
+    'import.meta.env.MODE': JSON.stringify(process.env.NODE_ENV ?? 'production'),
+    'import.meta.env': JSON.stringify({ MODE: process.env.NODE_ENV ?? 'production' }),
+    'import.meta.resolve': 'undefined',
   },
-] satisfies UserConfig[]
+  plugins: [...purityGate(), ...cssModulesInline()],
+  outputOptions: {
+    entryFileNames: 'client.js',
+    banner: `window.__ModuleLoader__.load({ id: "dsh-model-http-proxy", factory: (require) => {`,
+    footer: 'return module.exports; } });',
+    intro: 'var module = { exports: {} }; var exports = module.exports;',
+    codeSplitting: false,
+  },
+} satisfies UserConfig
+
+export default [hostConfig, clientConfig]

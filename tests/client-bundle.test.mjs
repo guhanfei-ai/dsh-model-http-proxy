@@ -48,8 +48,6 @@ function loadClientBundle(overrides = {}) {
   let entry
   vm.runInNewContext(readFileSync('lib/client.js', 'utf8'), {
     window: { __ModuleLoader__: { load: value => { entry = value } } },
-    // The host resolves styles; only a truthy stylesheet element is needed.
-    document: { querySelector: () => ({}) },
     URL, console, setTimeout, clearTimeout,
     ...overrides,
   })
@@ -60,6 +58,7 @@ function loadClientBundle(overrides = {}) {
 function createFace({ settings, session, connection, bundle = loadClientBundle() } = {}) {
   let face
   bundle.apply({
+    effect() {}, // IO-only fixture; stylesheet lifecycle is tested separately.
     slots: {
       inject: (_name, callback) => callback(),
       register: options => { face = options.inject().proxyFace },
@@ -88,9 +87,58 @@ function rowsWithSchema(value, revision, schema) {
 }
 
 describe('client bundle', () => {
+  it('updates a legacy stylesheet on linked reload, mounts cleanly, and disposes only its own generation', () => {
+    const key = 'dsh-model-http-proxy/card.module.css'
+    const nodes = []
+    const document = {
+      createElement(type) {
+        assert.equal(type, 'style')
+        return {
+          dataset: {}, textContent: '',
+          replaceWith(next) { const i = nodes.indexOf(this); assert.notEqual(i, -1); nodes[i] = next },
+          remove() { const i = nodes.indexOf(this); if (i !== -1) nodes.splice(i, 1) },
+        }
+      },
+      head: {
+        querySelector(selector) {
+          assert.equal(selector, `style[data-plugin-css="${key}"]`)
+          return nodes.find(node => node.dataset.pluginCss === key) ?? null
+        },
+        appendChild(node) { nodes.push(node) },
+      },
+    }
+    const other = document.createElement('style'), legacy = document.createElement('style')
+    legacy.dataset.pluginCss = key
+    legacy.textContent = '.old{}'
+    nodes.push(other, legacy)
+    function activate() {
+      let dispose
+      loadClientBundle({ document }).apply({
+        effect(fn) { dispose = fn() }, slots: { inject() {} }, get() {},
+      })
+      assert.equal(typeof dispose, 'function')
+      assert.equal(nodes.length, 2)
+      assert.equal(nodes[0], other)
+      assert.equal(nodes[1].dataset.pluginCss, key)
+      assert.match(nodes[1].textContent, /\.[\w-]+_summaryRow\{[^}]*display:grid/u)
+      return dispose
+    }
+    const stopFirst = activate(), first = nodes[1]
+    assert.notEqual(first, legacy)
+    const stopSecond = activate(), second = nodes[1]
+    assert.notEqual(second, first)
+    stopFirst()
+    assert.equal(nodes[1], second, 'late disposal cannot remove the newer stylesheet')
+    stopSecond()
+    assert.deepEqual(nodes, [other])
+    activate()() // cold activation, with no prior style to replace
+    assert.deepEqual(nodes, [other])
+  })
+
   it('registers the M-H-Proxy settings section', () => {
     const registrations = []
     loadClientBundle().apply({
+      effect() {},
       slots: {
         inject: (_name, callback) => callback(),
         register: (options, component) => { registrations.push({ options, component }) },

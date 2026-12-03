@@ -43,6 +43,8 @@
   "sideEffects": false,
   "scripts": {
     "build": "node -e \"require('node:fs').rmSync('lib',{recursive:true,force:true})\" && tsc -p tsconfig.build.json && tsdown",
+    "build:client": "tsdown --config tsdown.client.config.ts",
+    "dev:client": "tsdown --config tsdown.client.config.ts --watch",
     "prepublishOnly": "npm run verify",
     "test": "node --test tests/*.test.mjs",
     "typecheck": "tsc --noEmit",
