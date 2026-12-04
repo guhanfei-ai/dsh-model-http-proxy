@@ -9,3 +9,7 @@ AGENTS.md
 
 # TARC/TACP 本地记录目录
 _tarc/
+
+# AI 发布执行器：只在本机用，不入库
+/deploy_agent.sh
+/output/deploy_agent/
